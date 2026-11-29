@@ -275,4 +275,27 @@ class CodeFoldingTest {
             """, roApp, out);
     assertEquals(List.of(new El.Fold(2, 4)), ro.editor.folds());
   }
+
+  @Test
+  void customFoldRangesFoldNonBracketBlocks() throws IOException {
+    Doc doc = new Doc("SELECT id,\n  total\nFROM orders\nWHERE total > 0;");
+    doc.editor.foldRanges(List.of(new El.Fold(0, 3)));
+    App<Doc> app = app(doc, QUOTED);
+    Script.run("""
+        size 480 240
+        frame
+        move #line-0
+        frame
+        press #fold-line-0
+        frame
+        snap folded
+        """, app, out);
+    assertEquals(List.of(new El.Fold(0, 3)), doc.editor.folds());
+    assertTrue(Files.readString(out.resolve("folded.tree.txt")).contains("#fold-0"));
+
+    // A statement added above: the fold moves with its statement, not onto the new one.
+    doc.editor.foldRanges(List.of(new El.Fold(0, 1), new El.Fold(2, 5)));
+    edit(app, doc, "SELECT id", "VALUES (1),\n  (2);\nSELECT id");
+    assertEquals(List.of(new El.Fold(2, 5)), doc.editor.folds());
+  }
 }

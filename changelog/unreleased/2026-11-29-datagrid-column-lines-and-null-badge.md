@@ -1,0 +1,1 @@
+- Added: `DataGrid.Options.columnLines(boolean)` draws subtle vertical column hairlines in the header, rows and footer, and `DataGrid.Options.nullBadge(boolean)` renders `NULL` cells inside a quiet rounded pill with the same text, which tree dumps show.

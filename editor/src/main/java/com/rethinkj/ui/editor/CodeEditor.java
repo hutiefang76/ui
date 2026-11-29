@@ -525,6 +525,7 @@ public final class CodeEditor {
     private long editsToRevision = -1;
     private TextEdits edits;
     private List<El.BracketFold> ranges = List.of();
+    private List<El.Fold> extraFolds = List.of();
     // Code vision: the rows of the last build's value and entries, rebuilt when either changes.
     private String visionOf;
     private List<Vision> visionFor;
@@ -1116,6 +1117,16 @@ public final class CodeEditor {
     }
 
     /**
+     * Supplies additional foldable line ranges beyond bracket pairs, such as multi-line SQL
+     * statements or indentation blocks. A range whose first line already has a bracket fold is
+     * skipped; pass an empty list for none.
+     */
+    public State foldRanges(List<El.Fold> foldRanges) {
+      this.extraFolds = List.copyOf(Objects.requireNonNull(foldRanges, "foldRanges"));
+      return this;
+    }
+
+    /**
      * Supplies quick documentation for a character offset in the editor's string: a {@link
      * MarkdownDocument} to show in a popover, or null for none. Shown below a word after the
      * pointer rests on it for {@link Theme.Motion#tooltipDelay}, and at the caret on Control+Q
@@ -1433,7 +1444,8 @@ public final class CodeEditor {
       asked.clear();
       if (!folds.isEmpty()) {
         if (edited) {
-          folds = shiftFolds(edits(builtText, builtRevision, text, revision), folds);
+          folds =
+              shiftFolds(edits(builtText, builtRevision, text, revision), folds, builtText, text);
         }
         folds = reconcileFolds(folds, found, text);
       }
@@ -1942,10 +1954,10 @@ public final class CodeEditor {
     if (highlighter != null) {
       editor.highlight(highlighter, highlighter);
     }
-    state.updateFolds(
-        value,
-        editor,
-        state.diff ? new El.BracketFolds(List.of(), 0, true) : editor.bracketFolds());
+    El.BracketFolds found = state.diff
+        ? new El.BracketFolds(List.of(), 0, true)
+        : mergeFoldRanges(editor.bracketFolds(), state.extraFolds);
+    state.updateFolds(value, editor, found);
     state.updateBaseDiff();
     editor.folds(state.folds(), state::ask, fold -> foldMark(theme));
     State.Marks marks = state.marksOf(value);
@@ -3686,8 +3698,9 @@ public final class CodeEditor {
       if (range.lines().first() > line) {
         break;
       }
-      // Up to its closing bracket's line, which stays shown.
-      if (line <= range.lines().last() + 1 && state.foldAt(range.lines().first()) == null) {
+      // Up to its closing bracket's line, which stays shown; a range of foldRanges has none.
+      if (line <= range.lines().last() + (range.open() == NO_BRACKETS ? 0 : 1)
+          && state.foldAt(range.lines().first()) == null) {
         best = range;
       }
     }
@@ -3703,7 +3716,7 @@ public final class CodeEditor {
       if (f.lines().first() > line) {
         break;
       }
-      if (line <= f.lines().last() + 1) {
+      if (line <= f.lines().last() + (f.open() == NO_BRACKETS ? 0 : 1)) {
         best = f.lines();
       }
     }
@@ -3758,6 +3771,9 @@ public final class CodeEditor {
    */
   record Folded(El.Fold lines, int open, int close) {}
 
+  /** The bracket positions of a range of {@link State#foldRanges}, which has no brackets. */
+  static final int NO_BRACKETS = -2;
+
   /** {@code text} as a field shows it, with each line break one line feed ({@link El#multiline}). */
   static String displayed(String text) {
     return text.replace("\r\n", "\n")
@@ -3781,11 +3797,23 @@ public final class CodeEditor {
   /**
    * Moves the brackets of {@code folds} across {@code edits}: each
    * bracket moves with the text around it, and a fold whose bracket was deleted or replaced goes.
-   * Folds not found yet stay as they are.
+   * A fold of {@link State#foldRanges} moves with the start of its first line from {@code before}
+   * to {@code after}, and goes with that line. Folds not found yet stay as they are.
    */
-  static List<Folded> shiftFolds(TextEdits edits, List<Folded> folds) {
+  static List<Folded> shiftFolds(TextEdits edits, List<Folded> folds, String before, String after) {
     List<Folded> out = new ArrayList<>(folds.size());
     for (Folded f : folds) {
+      if (f.open() == NO_BRACKETS) { // its lines move with the start of its first line
+        int start = edits.mapLineStart(lineStart(before, f.lines().first()));
+        if (start >= 0) {
+          int shift = lineOf(after, start) - f.lines().first();
+          out.add(new Folded(
+              new El.Fold(f.lines().first() + shift, f.lines().last() + shift),
+              NO_BRACKETS,
+              NO_BRACKETS));
+        }
+        continue;
+      }
       if (f.open() < 0) {
         out.add(f);
         continue;
@@ -3797,6 +3825,25 @@ public final class CodeEditor {
       }
     }
     return out;
+  }
+
+  /** Adds the {@code extra} ranges of more than one line whose first line no bracket pair starts on. */
+  static El.BracketFolds mergeFoldRanges(El.BracketFolds bracketFolds, List<El.Fold> extra) {
+    if (extra.isEmpty()) {
+      return bracketFolds;
+    }
+    Map<Integer, El.BracketFold> byFirst = new HashMap<>();
+    for (El.BracketFold pair : bracketFolds.folds()) {
+      byFirst.put(pair.lines().first(), pair);
+    }
+    for (El.Fold fold : extra) {
+      if (fold.last() > fold.first()) {
+        byFirst.putIfAbsent(fold.first(), new El.BracketFold(fold, NO_BRACKETS, NO_BRACKETS));
+      }
+    }
+    List<El.BracketFold> merged = new ArrayList<>(byFirst.values());
+    merged.sort(Comparator.comparingInt(f -> f.lines().first()));
+    return new El.BracketFolds(merged, bracketFolds.scannedLines(), bracketFolds.complete());
   }
 
   /**
