@@ -841,6 +841,7 @@ class GridEditTest {
         assertEquals("42", ledger.changes.cell(0, 3));
         assertEquals("43", ledger.changes.cell(1, 3));
       }
+      default -> throw new IllegalArgumentException("Unknown operation: " + operation);
     }
     assertTrue(copies.isEmpty(), "edit operations should not trigger copy handler");
   }
