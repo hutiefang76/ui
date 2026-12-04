@@ -65,6 +65,7 @@
     "avatar",
     "image",
     "progress",
+    "skeleton",
     "meter",
     "callout",
     "empty-state",
