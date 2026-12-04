@@ -423,6 +423,11 @@ public class GermanTexts implements Texts {
   }
 
   @Override
+  public String scope() {
+    return "Bereich";
+  }
+
+  @Override
   public String typeACommand() {
     return "Befehl eingeben";
   }
