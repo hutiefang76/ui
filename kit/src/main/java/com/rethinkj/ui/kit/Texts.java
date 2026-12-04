@@ -233,6 +233,11 @@ public interface Texts {
     return "Decrease";
   }
 
+  /** The button of a {@link FileField} that opens its file dialog. */
+  default String browse() {
+    return "Browse";
+  }
+
   /** The placeholder of an empty {@link ShortcutField}. */
   default String pressShortcut() {
     return "Press a shortcut";
