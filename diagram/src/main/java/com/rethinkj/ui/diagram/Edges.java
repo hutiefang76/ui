@@ -74,18 +74,74 @@ final class Edges {
       El canvas, List<Edge> edges, List<Routing.Route> routes, View view, EdgeStyle style) {
     Theme theme = Theme.CURRENT.get();
     DiagramTexts texts = DiagramTexts.CURRENT.get();
-    List<Drawn> drawn = new ArrayList<>();
-    for (Emphasis emphasis :
-        new Emphasis[] {Emphasis.DIMMED, Emphasis.NORMAL, Emphasis.HIGHLIGHTED}) {
-      for (int i = 0; i < edges.size(); i++) {
-        Edge edge = edges.get(i);
-        if (edge.emphasis() == emphasis && routes.get(i) != null) {
-          Drawn shown = drawn(edge, routes.get(i), view, style, theme);
-          if (shown != null) {
-            drawn.add(shown);
-          }
+    // A bend's arc cuts its corner, at most a radius from both runs.
+    double reachDiag = (REACH * style.marker() * view.zoom()
+            + style.radius() * view.zoom()
+            + style.hit()
+            + Math.max(style.width(), style.highlightedWidth()) / 2
+            + 2)
+        / view.zoom();
+    double vLeft = view.left() - reachDiag;
+    double vTop = view.top() - reachDiag;
+    double vRight = view.left() + view.width() / view.zoom() + reachDiag;
+    double vBottom = view.top() + view.height() / view.zoom() + reachDiag;
+    int strong = theme.border().strong();
+    int accent = theme.accent().color();
+    int dimmedColor = Colors.mix(strong, theme.surface().window(), style.dimming());
+
+    List<Drawn> dimmed = null;
+    List<Drawn> normal = null;
+    List<Drawn> highlighted = null;
+    int edgeCount = edges.size();
+    for (int i = 0; i < edgeCount; i++) {
+      Routing.Route route = routes.get(i);
+      if (route == null || !routeIntersects(route, vLeft, vTop, vRight, vBottom)) {
+        continue;
+      }
+      Edge edge = edges.get(i);
+      Emphasis emphasis = edge.emphasis();
+      int color = switch (emphasis) {
+        case NORMAL -> strong;
+        case HIGHLIGHTED -> accent;
+        case DIMMED -> dimmedColor;
+      };
+      Drawn shown = drawn(edge, route, view, style, color);
+      if (shown == null) {
+        continue;
+      }
+      switch (emphasis) {
+        case DIMMED -> {
+          if (dimmed == null) dimmed = new ArrayList<>();
+          dimmed.add(shown);
+        }
+        case NORMAL -> {
+          if (normal == null) normal = new ArrayList<>();
+          normal.add(shown);
+        }
+        case HIGHLIGHTED -> {
+          if (highlighted == null) highlighted = new ArrayList<>();
+          highlighted.add(shown);
         }
       }
+    }
+    int total = (dimmed == null ? 0 : dimmed.size())
+        + (normal == null ? 0 : normal.size())
+        + (highlighted == null ? 0 : highlighted.size());
+    if (total == 0) {
+      return;
+    }
+    List<Drawn> drawn;
+    if (dimmed == null && highlighted == null) {
+      drawn = normal;
+    } else if (normal == null && highlighted == null) {
+      drawn = dimmed;
+    } else if (dimmed == null && normal == null) {
+      drawn = highlighted;
+    } else {
+      drawn = new ArrayList<>(total);
+      if (dimmed != null) drawn.addAll(dimmed);
+      if (normal != null) drawn.addAll(normal);
+      if (highlighted != null) drawn.addAll(highlighted);
     }
     bands(drawn, style.hit());
     // The boxes over bends and markers first, under every edge's runs, so that a run's band takes
@@ -100,6 +156,26 @@ final class Edges {
   }
 
   /**
+   * Whether the route's bounds reach the widened viewport in diagram coordinates: a cheap check
+   * before {@link #drawn}, which keeps exactly the edges whose bounds reach the view, so that the
+   * canvas's children, and with them hover and tooltips, stay the same.
+   */
+  private static boolean routeIntersects(
+      Routing.Route route, double vLeft, double vTop, double vRight, double vBottom) {
+    double minX = Double.POSITIVE_INFINITY;
+    double minY = Double.POSITIVE_INFINITY;
+    double maxX = Double.NEGATIVE_INFINITY;
+    double maxY = Double.NEGATIVE_INFINITY;
+    for (Routing.Point point : route.points()) {
+      minX = Math.min(minX, point.x());
+      minY = Math.min(minY, point.y());
+      maxX = Math.max(maxX, point.x());
+      maxY = Math.max(maxY, point.y());
+    }
+    return maxX >= vLeft && minX <= vRight && maxY >= vTop && minY <= vBottom;
+  }
+
+  /**
    * An edge as the canvas shows it: its points, the radius of each bend, its line, and how far the
    * band along each run reaches across it, towards lower and higher coordinates.
    */
@@ -110,6 +186,7 @@ final class Edges {
     private final float width;
     private final int color;
     private final float[][] bands;
+    private final Tooltip.Options tooltipOptions;
 
     Drawn(Edge edge, float[][] points, float[] radii, float width, int color, float[][] bands) {
       this.edge = edge;
@@ -118,20 +195,16 @@ final class Edges {
       this.width = width;
       this.color = color;
       this.bands = bands;
+      this.tooltipOptions =
+          edge.label() == null ? null : Tooltip.options().description(edge.description());
     }
   }
 
   /** An edge in the canvas, or null where it lies outside. */
   private static Drawn drawn(
-      Edge edge, Routing.Route route, View view, EdgeStyle style, Theme theme) {
+      Edge edge, Routing.Route route, View view, EdgeStyle style, int color) {
     boolean highlighted = edge.emphasis() == Emphasis.HIGHLIGHTED;
     float width = highlighted ? style.highlightedWidth() : style.width();
-    int strong = theme.border().strong();
-    int color = switch (edge.emphasis()) {
-      case NORMAL -> strong;
-      case HIGHLIGHTED -> theme.accent().color();
-      case DIMMED -> Colors.mix(strong, theme.surface().window(), style.dimming());
-    };
     float[][] points = points(route, view, width);
     int n = points.length;
     float reach = REACH * style.marker() * view.zoom() + style.hit() + width / 2;
@@ -224,7 +297,7 @@ final class Edges {
     boolean legible = marker >= style.smallestMarker();
     Marker fromMarker = legible ? edge.fromMarker() : Marker.NONE;
     Marker toMarker = legible ? edge.toMarker() : Marker.NONE;
-    List<El> circles = new ArrayList<>();
+    List<El> circles = null;
     for (int k = 0; k + 1 < n; k++) {
       float[] a = points[k];
       float[] b = points[k + 1];
@@ -244,11 +317,11 @@ final class Edges {
       float after = shown.bands[k][1];
       float originX = vertical ? across - before : low;
       float originY = vertical ? low : across - before;
+      float bandW = vertical ? before + after : length;
+      float bandH = vertical ? length : before + after;
       float lineAt = Math.min(start, end) - low;
       float lineLength = Math.abs(end - start);
-      El band = vertical
-          ? el().absolute(originX, originY).size(before + after, length)
-          : el().absolute(originX, originY).size(length, before + after);
+      El band = el().absolute(originX, originY).size(bandW, bandH);
       band.child(
           vertical
               ? el().absolute(before - width / 2, lineAt)
@@ -257,7 +330,7 @@ final class Edges {
               : el().absolute(lineAt, before - width / 2)
                   .size(lineLength, width)
                   .fill(color));
-      List<Segment> marks = new ArrayList<>();
+      List<Segment> marks = null;
       if (k == 0) {
         band.key(edge.key()).role("graphics-symbol").label(edge.label());
         switch (edge.emphasis()) {
@@ -265,16 +338,22 @@ final class Edges {
           case DIMMED -> band.value(texts.dimmed());
           case NORMAL -> {}
         }
-        marker(fromMarker, a, b, marker, stroke, color, theme, marks, circles, originX, originY);
+        if (fromMarker != Marker.NONE) {
+          marks = new ArrayList<>(2);
+          if (circles == null) circles = new ArrayList<>(2);
+          marker(fromMarker, a, b, marker, stroke, color, theme, marks, circles, originX, originY);
+        }
       }
-      if (k == n - 2) {
+      if (k == n - 2 && toMarker != Marker.NONE) {
+        if (marks == null) marks = new ArrayList<>(2);
+        if (circles == null) circles = new ArrayList<>(2);
         marker(toMarker, b, a, marker, stroke, color, theme, marks, circles, originX, originY);
       }
-      if (!marks.isEmpty()) {
+      if (marks != null && !marks.isEmpty()) {
         band.segments(marks);
       }
       if (edge.label() != null) {
-        Tooltip.tooltip(band, edge.label(), Tooltip.options().description(edge.description()));
+        Tooltip.tooltip(band, edge.label(), shown.tooltipOptions);
       }
       canvas.child(band);
     }
@@ -283,7 +362,11 @@ final class Edges {
         canvas.child(bend(points[k - 1], points[k], points[k + 1], radii[k], width, color));
       }
     }
-    circles.forEach(canvas::child);
+    if (circles != null) {
+      for (El circle : circles) {
+        canvas.child(circle);
+      }
+    }
   }
 
   /**
@@ -328,6 +411,9 @@ final class Edges {
 
   /** The boxes over an edge's markers, where they are shown. */
   private static void markerHovers(El canvas, Drawn shown, View view, EdgeStyle style) {
+    if (shown.edge.label() == null) {
+      return;
+    }
     float marker = style.marker() * view.zoom();
     if (marker < style.smallestMarker()) {
       return;
@@ -335,8 +421,8 @@ final class Edges {
     float stroke = Math.clamp(marker / 5, 1, shown.width);
     float[][] points = shown.points;
     int n = points.length;
-    hover(canvas, shown.edge, shown.edge.fromMarker(), points[0], points[1], marker, stroke);
-    hover(canvas, shown.edge, shown.edge.toMarker(), points[n - 1], points[n - 2], marker, stroke);
+    hover(canvas, shown, shown.edge.fromMarker(), points[0], points[1], marker, stroke);
+    hover(canvas, shown, shown.edge.toMarker(), points[n - 1], points[n - 2], marker, stroke);
   }
 
   /**
@@ -345,6 +431,9 @@ final class Edges {
    */
   private static void bendHovers(El canvas, Drawn shown) {
     Edge edge = shown.edge;
+    if (edge.label() == null) {
+      return;
+    }
     float[][] points = shown.points;
     for (int k = 1; k + 1 < points.length; k++) {
       float radius = shown.radii[k];
@@ -352,7 +441,7 @@ final class Edges {
       float[] before = shown.bands[k - 1];
       float[] after = shown.bands[k];
       float half = Math.min(Math.min(before[0], before[1]), Math.min(after[0], after[1]));
-      if (edge.label() == null || HALF_BEND * radius <= half) {
+      if (HALF_BEND * radius <= half) {
         continue;
       }
       // The box between the points where the bend leaves its runs, which holds the whole arc.
@@ -369,7 +458,7 @@ final class Edges {
           el().absolute(Math.min(x1, x2), Math.min(y1, y2))
               .size(Math.abs(x2 - x1), Math.abs(y2 - y1)),
           edge.label(),
-          Tooltip.options().description(edge.description())));
+          shown.tooltipOptions));
     }
   }
 
@@ -379,8 +468,8 @@ final class Edges {
    * the others.
    */
   private static void hover(
-      El canvas, Edge edge, Marker marker, float[] end, float[] next, float size, float width) {
-    if (marker == Marker.NONE || edge.label() == null) {
+      El canvas, Drawn shown, Marker marker, float[] end, float[] next, float size, float width) {
+    if (marker == Marker.NONE) {
       return;
     }
     float direction = Math.signum(next[0] - end[0]);
@@ -389,8 +478,8 @@ final class Edges {
     float left = direction < 0 ? end[0] - length : end[0];
     canvas.child(Tooltip.tooltip(
         el().absolute(left, end[1] - half).size(length, 2 * half),
-        edge.label(),
-        Tooltip.options().description(edge.description())));
+        shown.edge.label(),
+        shown.tooltipOptions));
   }
 
   /** How far a run stops short of a bend with this radius: a pixel under it. */
