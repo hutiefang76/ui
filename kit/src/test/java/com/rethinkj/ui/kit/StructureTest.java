@@ -43,18 +43,22 @@ class StructureTest {
     check("form", theme, scale, 640, 260, Sheets::form);
     check("form-groups", theme, scale, 720, 470, Sheets::formGroups);
     check("choices", theme, scale, 400, 560, Sheets::choices);
-    String tree = check("callouts", theme, scale, 560, 420, Sheets::callouts);
+    String tree = check("callouts", theme, scale, 560, 480, Sheets::callouts);
     // In the card of 400, the buttons went below the text, at its right; elsewhere beside it.
     float[] text = rect(line(tree, "text \"Three rows"));
     float[] commit = rect(line(tree, "label=\"Commit\""));
     assertTrue(commit[1] >= text[1] + text[3], "below the text: " + tree);
     float[] note = rect(line(tree, "#narrow role=note"));
+    float trailing = Theme.DARK.space().xl() + Theme.DARK.size().stroke();
     assertTrue(
-        Math.abs(commit[0] + commit[2] - (note[0] + note[2] - Theme.DARK.space().m())) <= 1,
+        Math.abs(commit[0] + commit[2] - (note[0] + note[2] - trailing)) <= 1,
         "at the right: " + tree);
     float[] open = rect(line(tree, "label=\"Open\""));
     float[] answered = rect(line(tree, "text \"The server answered"));
     assertTrue(open[0] >= answered[0] + answered[2], "beside the text: " + tree);
+    float[] signIn = rect(line(tree, "label=\"Sign in\""));
+    float[] paused = rect(line(tree, "text \"Changes stay local"));
+    assertTrue(signIn[0] >= paused[0] + paused[2], "neutral beside the text: " + tree);
   }
 
   @Test
@@ -165,6 +169,74 @@ class StructureTest {
     assertEquals(again[0] + again[2], dismiss[0] + dismiss[2], 0.5f, "at the right: " + tree);
     assertEquals(1, presses[0]);
     assertEquals(1, presses[1]);
+  }
+
+  @Test
+  void calloutOptionsSupportCustomBodyIconPinnedCloseAndNullActions() throws IOException {
+    int[] closed = new int[1];
+    App<int[]> app = new App<>(
+        closed,
+        c -> El.col()
+            .w(260)
+            .gap(8)
+            .children(
+                Callout.callout(
+                        Callout.Kind.WARNING,
+                        "Sync paused",
+                        Callout.options()
+                            .variant(Callout.Variant.NEUTRAL)
+                            .icon(Symbol.ARROW_SYNC)
+                            .body(Label.label(Label.Variant.MONO, "retry in 30s"))
+                            .onClose(() -> c[0]++)
+                            .actions(
+                                null,
+                                Button.button(Button.Variant.SECONDARY, "Retry now", () -> {})))
+                    .key("rich"),
+                Callout.callout(
+                        Callout.Kind.INFO,
+                        "Sync paused",
+                        Callout.options()
+                            .onClose(() -> {})
+                            .actions(Button.button(Button.Variant.SECONDARY, "Sign in", () -> {})))
+                    .key("bare"),
+                Callout.callout(Callout.Kind.INFO, "Empty body", "", (El) null).key("empty"),
+                Callout.callout(Callout.Kind.INFO, "Empty body", null).key("none"),
+                Callout.callout(Callout.Kind.INFO, "Empty body").key("plain"),
+                Card.flush(
+                    Card.toolbar(
+                        "Title", null, null, Button.button(Button.Variant.GHOST, "Go", () -> {})),
+                    Card.header("Sub", null, (El) null),
+                    Card.footer(null, (El) null))));
+    Script.run("""
+        size 300 560
+        frame
+        press role=button label="Close" in #rich
+        frame
+        snap options
+        """, app, out);
+    String tree = Files.readString(out.resolve("options.tree.txt"));
+    assertEquals(1, closed[0]);
+    assertTrue(tree.contains("label=\"arrow_sync\""), tree);
+    assertTrue(tree.contains("text \"retry in 30s\""), tree);
+    // Close button stays anchored at the top right even when the action wraps below the body.
+    float[] close = rect(line(tree, "label=\"Close\""));
+    float[] title = rect(line(tree, "text \"Sync paused\""));
+    float[] retry = rect(line(tree, "label=\"Retry now\""));
+    assertTrue(retry[1] > title[1] + title[3], "action wrapped below title: " + tree);
+    assertTrue(close[1] < retry[1], "close stays pinned at top right: " + tree);
+    // Without a body too, the close button stays at the top when the action wraps.
+    float[] bare = rect(line(tree, "#bare role=note"));
+    float[] bareClose = rect(tree.lines()
+        .dropWhile(l -> !l.contains("#bare role=note"))
+        .filter(l -> l.contains("label=\"Close\""))
+        .findFirst()
+        .orElseThrow());
+    assertTrue(bareClose[1] - bare[1] < 16, "close at the top without a body: " + tree);
+    // Empty text and null actions leave the same height as a title-only callout.
+    assertEquals(
+        height(line(tree, "#plain role=note")), height(line(tree, "#empty role=note")), 0.5f, tree);
+    assertEquals(
+        height(line(tree, "#plain role=note")), height(line(tree, "#none role=note")), 0.5f, tree);
   }
 
   static String line(String tree, String part) {
