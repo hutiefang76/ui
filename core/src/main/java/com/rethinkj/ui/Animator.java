@@ -87,12 +87,16 @@ final class Animator {
   /** Where an element is in a virtual list: the list, its identity and the index of the row. */
   record InRow(El list, Object listId, int row) {}
 
+  /** The laid-out rectangle of a moving element, relative to its parent's border box. */
+  record Rect(float x, float y, float width, float height) {}
+
   private Map<Id, Entry> entries = new HashMap<>();
   private final Set<Entry> moving = new LinkedHashSet<>();
   private final List<ScrollState> pendingFollows = new ArrayList<>();
   private List<Object> revealed; // while tracking key-driven reveals of existing scroll areas
   private boolean visiting; // in visit, where a coupled area's partner may not have its offset yet
   private boolean started;
+  private double presentedAt; // the time of the last present
   private long created; // entries made so far, which orders overlays by when they opened
   private long passes; // updates so far, to find two scroll areas with one ScrollState
 
@@ -145,6 +149,7 @@ final class Animator {
    * have faded out out of the tree.
    */
   void present(double now) {
+    presentedAt = now;
     moving.removeIf(entry -> {
       if (entries.get(entry.id) != entry || entry.tracks == null) {
         return true; // forgotten with an element above it that has faded out, or dropped motion
@@ -448,6 +453,26 @@ final class Animator {
   /** Whether the last update or present left something short of its target. */
   boolean isMoving() {
     return !moving.isEmpty();
+  }
+
+  /**
+   * The rectangles layout gave the elements whose rectangle the last present left moving, relative
+   * to their parent's border box without scroll offsets.
+   */
+  Map<El, Rect> laidOutRectangles() {
+    if (moving.isEmpty()) {
+      return Map.of();
+    }
+    Map<El, Rect> rects = null;
+    for (Entry entry : moving) {
+      if (entry.tracks != null && !entry.isRectangleAtRest(presentedAt)) {
+        if (rects == null) {
+          rects = new IdentityHashMap<>();
+        }
+        rects.put(entry.el, new Rect(entry.x, entry.y, entry.width, entry.height));
+      }
+    }
+    return rects == null ? Map.of() : rects;
   }
 
   /**
@@ -1252,6 +1277,13 @@ final class Animator {
       };
     }
 
+    boolean isRectangleAtRest(double now) {
+      return tracks[0].isAtRest(now)
+          && tracks[1].isAtRest(now)
+          && tracks[2].isAtRest(now)
+          && tracks[3].isAtRest(now);
+    }
+
     boolean isAtRest(double now) {
       if (tracks == null) {
         return true;
@@ -1268,10 +1300,7 @@ final class Animator {
       el.place(at(0, now), at(1, now), at(2, now), at(3, now));
       el.shownSlide(at(SLIDE, now), at(SLIDE + 1, now));
       el.shownScale(at(SCALE, now));
-      el.moving(!(tracks[0].isAtRest(now)
-          && tracks[1].isAtRest(now)
-          && tracks[2].isAtRest(now)
-          && tracks[3].isAtRest(now)
+      el.moving(!(isRectangleAtRest(now)
           && tracks[SLIDE].isAtRest(now)
           && tracks[SLIDE + 1].isAtRest(now)
           && tracks[SCALE].isAtRest(now)));
