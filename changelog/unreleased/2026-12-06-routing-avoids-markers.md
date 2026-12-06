@@ -1,0 +1,1 @@
+- `Canvas` and `ErDiagram` edges no longer run through another edge's end marker (crow's foot, bar or circle) where a route of the same shape has room beside it: routing places a channel and spreads lanes clear of the markers drawn at the side each route ends on.
