@@ -71,6 +71,8 @@ final class GridEdit {
     String refused;
     int refusedRow = -1;
     int refusedColumn = -1;
+    boolean refusedKeyed; // where the rows have keys: refusedKey is the row's, which it follows
+    long refusedKey; // Selection.APPEND for the row to append, also without keys
     // Where the edit popup anchor last stood, kept while closed so a leaving popup does not jump.
     float anchorX;
     float anchorY;
@@ -99,12 +101,28 @@ final class GridEdit {
       noValue = false;
     }
 
-    /** Puts the editor on its column's new place, or closes it where its column is gone. */
+    /** Clears a refused boolean switch's message and its cell. */
+    void clearRefused() {
+      refused = null;
+      refusedRow = refusedColumn = -1;
+      refusedKeyed = false;
+    }
+
+    /**
+     * Puts the editor and any refused boolean's message on their column's new place, or closes or
+     * drops them where their column is gone.
+     */
     void onColumnsChanged(IntUnaryOperator to) {
       if (row >= 0) {
         column = to.applyAsInt(column);
         if (column < 0) {
           cancel();
+        }
+      }
+      if (refused != null) {
+        refusedColumn = to.applyAsInt(refusedColumn);
+        if (refusedColumn < 0) {
+          clearRefused();
         }
       }
     }
@@ -363,6 +381,33 @@ final class GridEdit {
   }
 
   /**
+   * Before a build: puts the message of a refused switch on the row with its key, where the rows
+   * have keys, and takes it away where its row or column is gone or its row is loading.
+   */
+  static void followRefused(Build b) {
+    State edit = b.sel.edit;
+    if (edit.refused == null) {
+      return;
+    }
+    if (edit.refusedKeyed && b.o.rowKey != null) {
+      long key = edit.refusedKey;
+      int row = edit.refusedRow;
+      if (key == Selection.APPEND) {
+        edit.refusedRow = b.o.rowsNow.getAsInt();
+      } else if (row >= b.rowCount || b.o.rowKey.applyAsLong(row) != key) {
+        edit.refusedRow = b.o.rowPlace.applyAsInt(key); // moved: only then search its key
+      }
+    }
+    int rows = edit.refusedKey == Selection.APPEND ? b.rows : b.rowCount;
+    if (edit.refusedRow < 0
+        || edit.refusedRow >= rows
+        || edit.refusedColumn >= b.columns.size()
+        || b.pending(edit.refusedRow)) {
+      edit.clearRefused();
+    }
+  }
+
+  /**
    * Switches a boolean: false, true, NULL where the column allows it, and false again. A value
    * that the column's format or the app refuses leaves the cell as it was, which shows the message
    * as a refused editor does until the next key or press in the grid.
@@ -380,17 +425,29 @@ final class GridEdit {
     String next = value == null || !truthy(value)
         ? (value == null ? "false" : "true")
         : c.editing().nullable() ? null : "false";
+    boolean append = row >= b.rowCount;
+    // The row's key before the app's handler, which may move the rows.
+    long key = append ? Selection.APPEND : b.o.rowKey != null ? b.o.rowKey.applyAsLong(row) : 0;
+    boolean appended = false;
     String error = check(c, next);
     if (error == null) {
-      if (row >= b.rowCount) {
+      if (append) {
         b.o.onInsertRow.accept(b.rowCount - 1);
+        appended = true;
       }
       error = b.o.onCommit.commit(row, column, next);
     }
     Selection sel = b.sel;
+    if (error == null) {
+      sel.edit.clearRefused();
+      return;
+    }
     sel.edit.refused = error;
     sel.edit.refusedRow = row;
     sel.edit.refusedColumn = column;
+    // A row the handler appended has no key yet that b knows of: its message keeps its place.
+    sel.edit.refusedKeyed = b.o.rowKey != null && !appended;
+    sel.edit.refusedKey = appended ? 0 : key;
   }
 
   /** The message of a refused value, below the editor or the switched cell. */
